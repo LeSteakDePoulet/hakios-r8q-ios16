@@ -117,6 +117,7 @@ repls = [
     ("a660_sqe.fw", "a650_sqe.fw"),
     ("a660_zap.mdt", "a650_zap.mdt"),
     ("a660_zap.b02", "a650_zap.b02"),
+    ("if (2 * smmu_pages * smmu_page != smmu.size) {", "if (2 * smmu_pages * smmu_page > smmu.size) {"),
     (
         "pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
         "pe_arm_get_soc_base_phys() != 0x00100000UL && pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
