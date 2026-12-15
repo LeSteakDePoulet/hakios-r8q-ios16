@@ -269,4 +269,189 @@ open(p, "w").write(s)
 # 5. hakios.goodix.c: drop in standalone r8q STM FTS5CU56A I2C touchscreen driver
 shutil.copyfile(os.path.join(HERE, "drivers/hakios.stm_fts.c"), os.path.join(XNU, "bsd/dev/hakios.goodix.c"))
 
-print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / iOS 16.5)")
+# 6. Copy shared SM8250/r8q helper headers & QCA6390 PCIe driver into bsd/dev/
+for f in ("i2c_gpio.h", "cmd_db.h", "rpmh.h", "mmio.h", "time.h", "tlmm.h", "r8q_board_shim.h", "qca6390_pcie.h", "qca6390_pcie.c"):
+    shutil.copyfile(os.path.join(HERE, "drivers", f), os.path.join(XNU, "bsd/dev", f))
+
+p = os.path.join(XNU, "bsd/conf/files")
+s = open(p).read()
+if "bsd/dev/qca6390_pcie.c" not in s:
+    s = s.replace("bsd/dev/hakios.wifi.c\t\tstandard", "bsd/dev/qca6390_pcie.c\t\tstandard\nbsd/dev/hakios.wifi.c\t\tstandard", 1)
+    open(p, "w").write(s)
+
+# 7. hakios.battery.c: MAX77705 I2C fuel gauge (GPIO 28/29, 0x36) + 2A fast charge
+p = os.path.join(XNU, "bsd/dev/hakios.battery.c")
+s = open(p).read()
+if "max77705_battery_thread" not in s:
+    s = s.replace(
+        '#include <sys/systm.h>',
+        '#include <sys/systm.h>\nstatic vm_offset_t bat_tlmm;\n#define HAKIOS_TLMM bat_tlmm\n#include "mmio.h"\n#include "tlmm.h"\n#include "i2c_gpio.h"\n',
+        1,
+    )
+    max_code = '''
+/* ---- MAX77705 I2C fuel gauge (Samsung Galaxy S20 FE / r8q, QUPv3 SE0 gpio28 SDA / gpio29 SCL) ------------ */
+#define MAX77705_FG_ADDR        0x36
+#define MAX77705_CHG_ADDR       0x69
+#define MAX77705_REG_REPCAP     0x05
+#define MAX77705_REG_REPSOC     0x06
+#define MAX77705_REG_TEMP       0x08
+#define MAX77705_REG_VCELL      0x09
+#define MAX77705_REG_AVGCURR    0x0B
+#define MAX77705_REG_FULLCAP    0x10
+#define MAX77705_REG_CYCLES     0x17
+#define MAX77705_REG_CHG_INT_OK 0xB2
+#define MAX77705_REG_CHG_CNFG_00 0xB7
+#define MAX77705_REG_CHG_CNFG_02 0xB9
+#define MAX77705_REG_CHG_CNFG_06 0xBD
+#define MAX77705_REG_CHG_CNFG_09 0xC0
+
+static bool max77705_read16(struct i2c_gpio *bus, uint8_t addr, uint8_t reg, uint16_t *out) {
+\tuint8_t lo, hi;
+\tif (!i2c_gpio_take(bus)) { unsigned clocks = 0; i2c_gpio_unwedge(bus, &clocks); if (!i2c_gpio_take(bus)) return false; }
+\ti2c_gpio_start(bus);
+\tbool ok = i2c_gpio_write(bus, (uint8_t)(addr << 1)) && i2c_gpio_write(bus, reg);
+\tif (ok) { i2c_gpio_start(bus); ok = i2c_gpio_write(bus, (uint8_t)((addr << 1) | 1)); }
+\tif (ok) { lo = i2c_gpio_read(bus, true); hi = i2c_gpio_read(bus, false); *out = (uint16_t)lo | ((uint16_t)hi << 8); }
+\ti2c_gpio_stop(bus); i2c_gpio_give_back(bus); return ok;
+}
+static bool max77705_read8(struct i2c_gpio *bus, uint8_t addr, uint8_t reg, uint8_t *out) {
+\tif (!i2c_gpio_take(bus)) return false;
+\ti2c_gpio_start(bus);
+\tbool ok = i2c_gpio_write(bus, (uint8_t)(addr << 1)) && i2c_gpio_write(bus, reg);
+\tif (ok) { i2c_gpio_start(bus); ok = i2c_gpio_write(bus, (uint8_t)((addr << 1) | 1)); }
+\tif (ok) *out = i2c_gpio_read(bus, false);
+\ti2c_gpio_stop(bus); i2c_gpio_give_back(bus); return ok;
+}
+static bool max77705_write8(struct i2c_gpio *bus, uint8_t addr, uint8_t reg, uint8_t val) {
+\tif (!i2c_gpio_take(bus)) return false;
+\ti2c_gpio_start(bus);
+\tbool ok = i2c_gpio_write(bus, (uint8_t)(addr << 1)) && i2c_gpio_write(bus, reg) && i2c_gpio_write(bus, val);
+\ti2c_gpio_stop(bus); i2c_gpio_give_back(bus); return ok;
+}
+static void max77705_set_fast_charge(struct i2c_gpio *bus, uint8_t *chgin_lim_out) {
+\tuint8_t v = 0;
+\tif (max77705_read8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_06, &v)) (void)max77705_write8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_06, (uint8_t)(v | 0x0Cu));
+\tif (max77705_read8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_00, &v)) (void)max77705_write8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_00, (uint8_t)((v & 0xF0u) | 0x05u));
+\tif (max77705_read8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_02, &v)) (void)max77705_write8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_02, (uint8_t)((v & 0xC0u) | 0x28u));
+\tuint8_t lim = 0x47u;
+\tif (max77705_write8(bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_09, (uint8_t)(0x80u | lim))) *chgin_lim_out = lim;
+}
+static void max77705_battery_thread(__unused void *parameter, __unused wait_result_t result) {
+\tstruct i2c_gpio bus = { .sda = 28, .scl = 29 };
+\tbat_tlmm = ml_io_map(0x0f900000UL, 0x100000);
+\tif (bat_tlmm == 0) return;
+\tuint8_t chgin_lim = 0x47u; bool chg_configured = false;
+\tfor (unsigned tick = 0;; tick++) {
+\t\tuint16_t soc_raw = 0, vcell_raw = 0, temp_raw = 0, curr_raw = 0, full_raw = 0, rep_raw = 0, cyc_raw = 0; uint8_t chg_ok = 0;
+\t\tif (max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_REPSOC, &soc_raw) && max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_VCELL, &vcell_raw)) {
+\t\t\t(void)max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_TEMP, &temp_raw);
+\t\t\t(void)max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_AVGCURR, &curr_raw);
+\t\t\t(void)max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_FULLCAP, &full_raw);
+\t\t\t(void)max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_REPCAP, &rep_raw);
+\t\t\t(void)max77705_read16(&bus, MAX77705_FG_ADDR, MAX77705_REG_CYCLES, &cyc_raw);
+\t\t\tbool has_chg = max77705_read8(&bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_INT_OK, &chg_ok);
+\t\t\tint32_t pct100 = (int32_t)(((uint64_t)soc_raw * 10000ULL) >> 8) / 100;
+\t\t\tif (pct100 < 0) pct100 = 0; if (pct100 > 10000) pct100 = 10000;
+\t\t\tint32_t v_uv = (int32_t)(((uint64_t)vcell_raw * 78125ULL) / 1000ULL);
+\t\t\tint32_t i_ua = (int32_t)((int64_t)(int16_t)curr_raw * 15625LL / 100LL);
+\t\t\tint32_t t100 = (int32_t)((int64_t)(int16_t)temp_raw * 100LL / 256LL);
+\t\t\tbool chgin_present = has_chg && ((chg_ok & 0x40u) != 0);
+\t\t\tif (chgin_present && !chg_configured) { max77705_set_fast_charge(&bus, &chgin_lim); chg_configured = true; }
+\t\t\telse if (!chgin_present) { chg_configured = false; }
+\t\t\telse if (chgin_present && ((chg_ok & 0x80u) == 0) && chgin_lim > 0x13u) {
+\t\t\t\tchgin_lim = (chgin_lim >= 0x17u) ? (uint8_t)(chgin_lim - 4u) : 0x13u;
+\t\t\t\t(void)max77705_write8(&bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_09, (uint8_t)(0x80u | chgin_lim));
+\t\t\t}
+\t\t\tint32_t external = (i_ua > 20000) || chgin_present ? 1 : 0;
+\t\t\tint32_t status = !external ? 2 : (pct100 >= 9950 && i_ua < 50000) ? 4 : 1;
+\t\t\tstruct hakios_battery_state st = {
+\t\t\t\t.size = sizeof(st), .percent_hundredths = pct100, .voltage_uv = v_uv, .current_ua = i_ua,
+\t\t\t\t.temperature_hundredths = t100, .present = 1, .external = external, .status = status,
+\t\t\t\t.charge_uah = (int32_t)rep_raw * 500, .full_uah = (int32_t)full_raw * 500, .design_uah = 4500000,
+\t\t\t\t.cycles = (int32_t)(cyc_raw / 100), .usb_type = external ? 2 : 0,
+\t\t\t\t.usb_voltage_uv = external ? 5000000 : 0, .usb_current_ua = external ? 2000000 : 0,
+\t\t\t};
+\t\t\thakios_battery_report(&st);
+\t\t}
+\t\tdelay_for_interval(5000, NSEC_PER_MSEC);
+\t}
+}
+'''
+    s = s.replace("void\nhakios_battery_init(void)", max_code + "\nvoid\nhakios_battery_init(void)", 1)
+    s = s.replace(
+        '\tif (!PE_parse_boot_argn("battery", &enabled, sizeof(enabled)) || !enabled) return;',
+        '\tif (!PE_parse_boot_argn("battery", &enabled, sizeof(enabled)) || !enabled) return;\n\tif (kernel_thread_start(max77705_battery_thread, NULL, &thread) == KERN_SUCCESS) thread_deallocate(thread);\n\treturn;\n',
+        1,
+    )
+    open(p, "w").write(s)
+
+# 8. QCA6390 PCIe Wi-Fi: hakios.sta.h, hakios.lx.{h,c}, hakios.wifi.c, userland/build.sh
+p = os.path.join(XNU, "bsd/sys/hakios.sta.h")
+s = open(p).read()
+if "int akm;" not in s:
+    s = s.replace("\tint security;\n\tuint8_t pmk[32];", "\tint security;\n\tint akm;\n\tuint8_t address[6];\n\tuint8_t pmk[32];", 1)
+    s = s.replace(
+        "\tint last_error;                         /* why the last join failed or the network was lost (an errno); 0: it was not */\n};",
+        "\tint last_error;                         /* why the last join failed or the network was lost (an errno); 0: it was not */\n\tint16_t noise;\n\tuint32_t tx_kbps;\n\tuint8_t tx_mcs, tx_nss;\n\tuint8_t tx_kind;\n\tuint16_t tx_mhz;\n\tchar country[2];\n};\nenum { HAKIOS_STA_RATE_LEGACY, HAKIOS_STA_RATE_HT, HAKIOS_STA_RATE_VHT, HAKIOS_STA_RATE_HE };",
+        1,
+    )
+    s = s.replace(
+        "\tunsigned (*channels)(struct hakios_sta_channel *channels, unsigned most);      /* what the radio may tune to */\n\tuint8_t address[6];",
+        "\tunsigned (*channels)(struct hakios_sta_channel *channels, unsigned most);      /* what the radio may tune to */\n\tbool (*quality)(void);\n\tuint8_t address[6];",
+        1,
+    )
+    s = s.replace(
+        "\tHAKIOS_STA_LINK,                       /* status: 1 a network is joined, 0 it has been left when asked,\n\t                                         * an errno: it was lost (the access point showed us the door) */\n};",
+        "\tHAKIOS_STA_LINK,                       /* status: 1 a network is joined, 0 it has been left when asked,\n\t                                         * an errno: it was lost (the access point showed us the door) */\n\tHAKIOS_STA_QUALITY,\n};",
+        1,
+    )
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "bsd/sys/hakios.lx.h")
+s = open(p).read()
+if "LX_BUS_PCI" not in s:
+    s = s.replace(
+        "unsigned lx_os_option(const char *name);",
+        "unsigned lx_os_option(const char *name);\nunsigned lx_os_radio_model(void);\n#define LX_BUS_AHB\t0\n#define LX_BUS_PCI\t1\nunsigned lx_os_bus(void);\nunsigned lx_os_pci_config_read(unsigned offset, unsigned width);\nvoid\t lx_os_pci_config_write(unsigned offset, unsigned value, unsigned width);\nint\t lx_os_pci_bar(unsigned bar, unsigned long long *physical, unsigned long *size);\nvoid\t lx_os_qrtr_input(const void *data, unsigned long length);\nvoid\t lx_os_qrtr_attach(int (*send)(const void *data, unsigned long length));",
+        1,
+    )
+    s = s.replace("void\t lx_os_net_link(int up);", "void\t lx_os_net_link(int up);\nvoid\t lx_os_net_address(const unsigned char address[6]);", 1)
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "bsd/dev/hakios.lx.c")
+s = open(p).read()
+if "qca6390_pcie.h" not in s:
+    s = s.replace('#include <vm/vm_kern.h>', '#include <vm/vm_kern.h>\n#include "qca6390_pcie.h"\nextern void hakios_wifi_qrtr_input(const void *data, unsigned long length);\nextern void hakios_wifi_qrtr_carrier(int (*send)(const void *data, unsigned long length));', 1)
+    s += '\nunsigned lx_os_radio_model(void) { return 0; }\nunsigned lx_os_bus(void) { return qca6390_pcie_board() ? LX_BUS_PCI : LX_BUS_AHB; }\nunsigned lx_os_pci_config_read(unsigned offset, unsigned width) { return qca6390_pcie_board() ? qca6390_pcie_config_read(offset, width) : ~0u; }\nvoid lx_os_pci_config_write(unsigned offset, unsigned value, unsigned width) { if (qca6390_pcie_board()) qca6390_pcie_config_write(offset, value, width); }\nint lx_os_pci_bar(unsigned bar, unsigned long long *physical, unsigned long *size) { uint64_t at = 0, length = 0; if (!qca6390_pcie_board() || !qca6390_pcie_bar(bar, &at, &length)) return 0; *physical = at; *size = (unsigned long)length; return 1; }\nvoid lx_os_qrtr_input(const void *data, unsigned long length) { hakios_wifi_qrtr_input(data, length); }\nvoid lx_os_qrtr_attach(int (*send)(const void *data, unsigned long length)) { hakios_wifi_qrtr_carrier(send); }\nvoid lx_os_net_address(const unsigned char address[6]) { (void)address; }\n'
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "bsd/dev/hakios.wifi.c")
+s = open(p).read()
+if "qca6390_pcie.h" not in s:
+    s = s.replace('#include <vm/vm_kern.h>', '#include <vm/vm_kern.h>\n#include "qca6390_pcie.h"', 1)
+    s = s.replace('#define RADIO_STREAM            0x1c00\n#define RADIO_STREAM_MASK       0x0001', '#define RADIO_STREAM            0x1c01\n#define RADIO_STREAM_MASK       0x0000', 1)
+    s = s.replace('#define RADIO_TABLES            32', '#define RADIO_TABLES            64', 1)
+    s = s.replace('/* One datagram out, of any type. */\nstatic int\nqrtr_out_packet(', 'static bool over_pci;\nstatic int (*volatile qrtr_carrier)(const void *data, unsigned long length);\n\n/* One datagram out, of any type. */\nstatic int\nqrtr_out_packet(', 1)
+    s = s.replace('\terror = glink_send(packet, (uint32_t)sizeof(*packet) + padded);', '\tif (over_pci) { int (*send)(const void *, unsigned long) = qrtr_carrier; error = send != NULL ? send(packet, sizeof(*packet) + padded) : ENOTCONN; } else { error = glink_send(packet, (uint32_t)sizeof(*packet) + padded); }', 1)
+    s = s.replace('\t\tlink_wait();\n\t\tdoorbells();\n\t\tif (dsp_words(&words) && memcmp(&words, &last, sizeof(words)) != 0) {', '\t\tlink_wait();\n\t\tif (over_pci) { ; } else if (doorbells(), dsp_words(&words) && memcmp(&words, &last, sizeof(words)) != 0) {', 1)
+    s = s.replace('\t\t\tlck_mtx_lock(&glink_lock);\n\t\t\tglink_pump();', '\t\t\tlck_mtx_lock(&glink_lock);\n\t\t\tif (!over_pci) glink_pump();', 1)
+    s = s.replace('/* The link given up, before the DSP is stopped:', 'void hakios_wifi_qrtr_input(const void *data, unsigned long length) { struct glink_packet *packet; if (length == 0 || length > HAKIOS_QRTR_MAX + sizeof(struct qrtr_header) + 16 || (packet = kalloc_data(sizeof(*packet) + length, Z_WAITOK)) == NULL) return; packet->next = NULL; packet->length = (uint32_t)length; memcpy(packet->data, data, length); lck_mtx_lock(&glink_lock); if (glink.last != NULL) glink.last->next = packet; else glink.first = packet; glink.last = packet; lck_mtx_unlock(&glink_lock); }\nvoid hakios_wifi_qrtr_carrier(int (*send)(const void *data, unsigned long length)) { qrtr_carrier = send; if (send == NULL && qrtr_peer != 0) { struct { struct qrtr_header header; struct qrtr_control control; } bye = { { 1, QRTR_BYE, qrtr_peer, QRTR_CONTROL, 0, sizeof(struct qrtr_control), QRTR_US, QRTR_CONTROL }, { .command = QRTR_BYE } }; hakios_wifi_qrtr_input(&bye, sizeof(bye)); } if (send == NULL) qrtr_hellos = 0; }\n\n/* The link given up, before the DSP is stopped:', 1)
+    s = s.replace('\tstatic const char *const files[][2] = { { "board.bin", "bd_m20gl.elf" }, { "regdb.bin", "regdb_xiaomi.bin" } };', '\tstatic const char *const files[][2] = { { "amss.bin", "amss.bin" }, { "m3.bin", "m3.bin" }, { "board.bin", "bdwlan.elf" }, { "regdb.bin", "regdb.bin" } };', 1)
+    s = s.replace('hakios_wifi_radio_window(uint64_t *physical, uint64_t *size)\n{', 'hakios_wifi_radio_window(uint64_t *physical, uint64_t *size)\n{\n\tif (qca6390_pcie_board()) return qca6390_pcie_bar(0, physical, size);', 1)
+    s = s.replace('void\nhakios_wifi_stop(void)', 'static LCK_GRP_DECLARE(pci_lck_grp, "wifi-pci");\nstatic LCK_MTX_DECLARE(pci_lock, &pci_lck_grp);\nstatic bool pci_up;\nstatic bool pci_link_thread(void) { thread_t t; if (link_runs) return true; qrtr_hellos = qrtr_in = qrtr_out = 0; link_wanted = link_runs = true; if (kernel_thread_start(link_thread, NULL, &t) != KERN_SUCCESS) { link_wanted = link_runs = false; return false; } thread_deallocate(t); return true; }\nstatic int pci_bring_up(uint64_t began) { int err; if (!qca6390_pcie_power(true)) return EIO; if (!pci_link_thread()) { qca6390_pcie_power(false); return ENOMEM; } if ((err = hakios_lx_start()) != 0) { radio_space_faults(); link_stop(); hakios_wifi_qrtr_carrier(NULL); qca6390_pcie_power(false); return err; } radio_space_faults(); pci_up = true; return 0; }\nstatic void pci_down(const char *why) { (void)why; for (unsigned ms = 0; whole_runs && ms < 40000; ms += 10) sleep_ms(10); lck_mtx_lock(&pci_lock); if (pci_up) { hakios_lx_stop(); pci_up = false; } link_stop(); hakios_wifi_qrtr_carrier(NULL); qca6390_pcie_power(false); radio_space_off(); lck_mtx_unlock(&pci_lock); }\nstatic void pci_thread(__unused void *p, __unused wait_result_t r) { uint64_t began = now_us(); step = 15; if (hakios_lx_prepare() != 0) { whole_runs = false; thread_terminate(current_thread()); } lck_mtx_lock(&pci_lock); (void)pci_bring_up(began); lck_mtx_unlock(&pci_lock); whole_runs = false; thread_terminate(current_thread()); }\nstatic void pci_init(void) { uint64_t sz = 0; uint32_t loud = 0; thread_t t; if (image_file("amss.bin", &sz) == NULL || image_file("m3.bin", &sz) == NULL || image_file("bdwlan.elf", &sz) == NULL) return; over_pci = true; whole = whole_runs = true; quiet = !(PE_parse_boot_argn("wifi_loud", &loud, sizeof(loud)) && loud); pause_ms = watch_seconds = 0; new_from = STEPS + 1; hakios_qmi_set_transport(&qrtr_ops); hakios_lx_net_early(); if (kernel_thread_start(pci_thread, NULL, &t) != KERN_SUCCESS) { whole_runs = false; return; } thread_deallocate(t); }\n\nvoid\nhakios_wifi_stop(void)', 1)
+    s = s.replace('\thakios_apple80211_summary();\n\tlck_mtx_lock(&dsp_lock);', '\thakios_apple80211_summary();\n\tif (over_pci) { pci_down("the run is about to end"); return; }\n\tlck_mtx_lock(&dsp_lock);', 1)
+    s = s.replace('\thakios_apple80211_summary();           /* (also when the run is ended from the phone: five fingers) */\n\tif (!dsp_started || dirty) {', '\thakios_apple80211_summary();           /* (also when the run is ended from the phone: five fingers) */\n\tif (over_pci) { qca6390_pcie_quiesce(); leaving = true; new_from = ~0u; radio_space_off(); return; }\n\tif (!dsp_started || dirty) {', 1)
+    s = s.replace('\tif (pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE) {', '\tif (qca6390_pcie_board() && last_step == 0) { pci_init(); return; }\n\tif (pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE) {', 1)
+    open(p, "w").write(s)
+
+p = os.path.join(ROOT, "userland/build.sh")
+s = open(p).read()
+if "../fw-wifi/amss.bin" not in s:
+    s = s.replace(
+        "if [ -f ../fw-wifi/wpss.mdt ]; then",
+        "if [ -f ../fw-wifi/amss.bin ]; then\n\tmkdir -p root/fw\n\tinstall -m 0644 ../fw-wifi/amss.bin ../fw-wifi/m3.bin ../fw-wifi/bdwlan.elf ../fw-wifi/regdb.bin root/fw/\nfi\nif [ -f ../fw-wifi/wpss.mdt ]; then",
+        1,
+    )
+    open(p, "w").write(s)
+
+print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / iOS 16.5)")
