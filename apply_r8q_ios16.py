@@ -454,4 +454,30 @@ if "../fw-wifi/amss.bin" not in s:
     )
     open(p, "w").write(s)
 
+# 9. MiniIOMobileFramebuffer.cpp: cached RAM double-buffering to reduce screen tearing
+p = os.path.join(XNU, "iokit/Kernel/MiniIOMobileFramebuffer.cpp")
+s = open(p).read()
+if "fBackBuffer" not in s:
+    s = s.replace(
+        "\tuint8_t *       fBase;                  /* the boot framebuffer: the panel */",
+        "\tuint8_t *       fBase;                  /* the boot framebuffer: the panel */\n"
+        "\tuint8_t *       fBackBuffer;            /* cached RAM backbuffer for tear-free double buffering */\n"
+        "\tIOBufferMemoryDescriptor * fBackBufferDesc;",
+        1,
+    )
+    s = s.replace(
+        '\tIOLog("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\\n", fWidth, fHeight,',
+        '\t{\n'
+        '\t\tvm_size_t bbSize = (vm_size_t) fPanelHeight * fRowBytes;\n'
+        '\t\tIOBufferMemoryDescriptor * bb = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, bbSize, 64);\n'
+        '\t\tif (bb != NULL) { fBackBufferDesc = bb; fBackBuffer = (uint8_t *) bb->getBytesNoCopy(); bzero(fBackBuffer, bbSize); }\n'
+        '\t}\n'
+        '\tIOLog("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\\n", fWidth, fHeight,',
+        1,
+    )
+    s = s.replace("\t\tto = (uint32_t *) (fBase + (size_t) y * fRowBytes);", "\t\tto = (uint32_t *) ((fBackBuffer ? fBackBuffer : fBase) + (size_t) y * fRowBytes);", 1)
+    s = s.replace("\t\t\t\t\tbzero(fBase + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);", "\t\t\t\t\tbzero((fBackBuffer ? fBackBuffer : fBase) + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);", 1)
+    s = s.replace("\tdrawn = mach_absolute_time();", "\tif (fBackBuffer != NULL && fGraphics) { memcpy(fBase, fBackBuffer, (size_t) fPanelHeight * fRowBytes); }\n\tdrawn = mach_absolute_time();", 1)
+    open(p, "w").write(s)
+
 print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / iOS 16.5)")
