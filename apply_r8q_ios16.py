@@ -25,6 +25,11 @@ s = s.replace(
     'else if (memcmp(&info->unique_guid, &uniq, sizeof(uniq)) != 0)',
     'else if (0 && memcmp(&info->unique_guid, &uniq, sizeof(uniq)) != 0)',
 )
+# Only clean UEFI memory map descriptors when booting on core 0 (avoids unmapped descriptor fault on SM8250 with bootcpu=7)
+s = s.replace(
+    '\t\tmap_size = sizeof(map_buf);\n\t\tif (!EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {',
+    '\t\tmap_size = sizeof(map_buf);\n\t\tif (kernel_mpidr == this_mpidr && !EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {',
+)
 open(p, "w").write(s)
 
 # 2. hakios.ufs.c: match "darwin16" partition (LBA 20575232..31218682, 10643451 blocks)
