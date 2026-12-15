@@ -106,6 +106,7 @@ repls = [
     ("#define QFPROM_GPU_GAMING_BIN   0x1f5", "#define QFPROM_GPU_GAMING_BIN   0x1ed"),
     ("#define GCC_DEBUG_MUX_GPUCC     0x146", "#define GCC_DEBUG_MUX_GPUCC     0x13c"),
     ("#define GPU_CHIP_ID             0x06030500ull", "#define GPU_CHIP_ID             0x06050002ull"),
+    ("#define GMU_CHIP                0x06035000", "#define GMU_CHIP                0x06050200"),
     ("*value = 512 * 1024;", "*value = 1152 * 1024;"),
     ("*value = 14;", "*value = 16;"),
     (
