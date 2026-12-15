@@ -17,6 +17,7 @@ if '.name = "redwood", .io_base = 0x00400000, .io_size = 0x3FC00000,' in s:
         '.name = "r8q", .io_base = 0x00100000, .io_size = 0x3FF00000,',
         1,
     )
+s = s.replace('if (SCREEN.base == 0xE1000000ULL)', 'if (SCREEN.base == 0x9C000000ULL)')
 s = s.replace('static const char name[] = "darwin";', 'static const char name[] = "darwin16";')
 s = s.replace('#define BLOCK_DARWIN_FIRST 25374720ULL', '#define BLOCK_DARWIN_FIRST 20575232ULL')
 s = s.replace('#define BLOCK_DARWIN_LAST  30617594ULL', '#define BLOCK_DARWIN_LAST  31218682ULL')
