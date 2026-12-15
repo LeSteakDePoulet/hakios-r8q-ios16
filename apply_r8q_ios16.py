@@ -30,6 +30,27 @@ s = s.replace(
     '\t\tmap_size = sizeof(map_buf);\n\t\tif (!EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {',
     '\t\tmap_size = sizeof(map_buf);\n\t\tif (kernel_mpidr == this_mpidr && !EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {',
 )
+# Support embedded "flashboot" payload entry -> md0 (payload ramdisk becomes md1)
+s = s.replace(
+    '\tconst uint8_t *ramdisk;\n\tuint32_t ramdisk_size;',
+    '\tconst uint8_t *ramdisk;\n\tuint32_t ramdisk_size;\n\tconst uint8_t *flashboot;\n\tuint32_t flashboot_size;',
+    1,
+)
+s = s.replace(
+    '\t\tif (str_eq(e->name, "ramdisk")) {\n\t\t\tpi->ramdisk = p + sizeof(*e);             /* becomes /dev/md0, the root device */\n\t\t\tpi->ramdisk_size = e->size;',
+    '\t\tif (str_eq(e->name, "ramdisk")) {\n\t\t\tpi->ramdisk = p + sizeof(*e);             /* becomes /dev/md0, the root device */\n\t\t\tpi->ramdisk_size = e->size;\n\t\t} else if (str_eq(e->name, "flashboot")) {\n\t\t\tpi->flashboot = p + sizeof(*e);\n\t\t\tpi->flashboot_size = e->size;',
+    1,
+)
+s = s.replace(
+    '\tif (resident_rd_size != 0) {',
+    '\tif (resident_rd_size == 0 && pi.flashboot_size != 0) {\n\t\tresident_rd_size = pi.flashboot_size;\n\t}\n\tif (resident_rd_size != 0) {',
+    1,
+)
+s = s.replace(
+    '\tif (rd1_size != 0) {\n\t\tprint("resident image at pa %x size %x: it is the root (md0), the payload ramdisk is md1\\n", rd1_pa, rd1_size);',
+    '\tif (rd1_size != 0) {\n\t\tif (pi.flashboot_size != 0) {\n\t\t\tmemset((void *)rd1_pa, 0, rd1_size);\n\t\t\tmemcpy((void *)rd1_pa, pi.flashboot, pi.flashboot_size);\n\t\t}\n\t\tprint("resident image at pa %x size %x: it is the root (md0), the payload ramdisk is md1\\n", rd1_pa, rd1_size);',
+    1,
+)
 open(p, "w").write(s)
 
 # 2. hakios.ufs.c: match "darwin16" partition (LBA 20575232..31218682, 10643451 blocks)
@@ -62,6 +83,7 @@ s = s.replace(
     'static struct peripheral pin = { .name = "GPIO3 of the PM8150L", .id = 0x4c2 };',
     1,
 )
+s = s.replace('identify(&pon, 0x01, 0x09, 0x09)', 'identify(&pon, 0x01, 0x04, 0x09)')
 open(p, "w").write(s)
 
 # 4. hakios.adreno.c: Adreno 650 (SM8250, chip_id 0x06050002, 1152 KB GMEM, HBB 16, 587 MHz, a650_* fw)
@@ -83,6 +105,10 @@ repls = [
     ("a660_sqe.fw", "a650_sqe.fw"),
     ("a660_zap.mdt", "a650_zap.mdt"),
     ("a660_zap.b02", "a650_zap.b02"),
+    (
+        "pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
+        "pe_arm_get_soc_base_phys() != 0x00100000UL && pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
+    ),
 ]
 for old, new in repls:
     assert old in s, f"Missing in hakios.adreno.c: {old}"
