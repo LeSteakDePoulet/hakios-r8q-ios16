@@ -1,0 +1,16 @@
+# Proprietary / generated files (never commit)
+*.img
+*.apfs
+*.dmg
+*.ipsw
+*.bin
+*.fd
+*.dtb
+*.elf
+*.o
+*.a
+*.dylib
+fw-*/
+sysimage/
+xnu-src/
+build/

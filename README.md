@@ -1,0 +1,14 @@
+# HakiOS iOS 16.5 for Samsung Galaxy S20 FE 4G (`r8q`)
+
+Port of [HakiOS `legacy-hackios`](https://github.com/oosexgang/hakios-xnu-kernel/tree/legacy-hackios) (**iOS 16.5**, `xnu-8796.121.2`) to the **Samsung Galaxy S20 FE 4G (`r8q`, Qualcomm Snapdragon 865 `SM8250`, Adreno 650 `0x06050002`, 6 GB RAM)**.
+
+No Apple or Qualcomm proprietary files (IPSWs, firmware, DeviceTree binaries) are stored in this repository.
+
+## Hardware Target (`r8q` / `SM8250`)
+- **SoC**: Qualcomm Snapdragon 865 (`SM8250` / `kona`)
+- **GPU**: Adreno 650 (`0x06050002`, 1152 KB GMEM, up to 587 MHz) + Mesa `freedreno` OpenGL ES (`EAGL`)
+- **Display**: Samsung `S6E3FC3` 1080×2400 AMOLED (`cont_splash_region@9c000000`)
+- **Touchscreen**: STMicroelectronics `FTS5CU56A` (`stm,fts_touch`, I2C `0x49`, SDA=GPIO12, SCL=GPIO13, INT=GPIO15, LDO=GPIO92)
+- **Buttons**: PM8150 Power (`0x008`), PM8150L Volume Up (`0x4c2`)
+- **Storage**: UFS `ufshc@1d84000` (dedicated `darwin16` APFS partition so iOS 27.2 on `darwin` stays untouched)
+- **Wi-Fi**: Qualcomm QCA6390 (`ath11k` PCIe)
