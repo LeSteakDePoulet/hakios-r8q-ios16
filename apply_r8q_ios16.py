@@ -8,35 +8,38 @@ ROOT = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
 XNU = os.path.join(ROOT, "xnu-src/xnu-8796.121.2")
 
-# 1. xnuloader/loader.c: SM8250 io_base (0x00100000..0x40000000) + darwin16 partition
+# 1. xnuloader/loader.c: SM8250 io_base (0x00100000..0x40000000) + darwin16 partition (40.6 GiB)
 p = os.path.join(ROOT, "xnuloader/loader.c")
 s = open(p).read()
-assert '.name = "redwood", .io_base = 0x00400000, .io_size = 0x3FC00000,' in s
+if '.name = "redwood", .io_base = 0x00400000, .io_size = 0x3FC00000,' in s:
+    s = s.replace(
+        '.name = "redwood", .io_base = 0x00400000, .io_size = 0x3FC00000,',
+        '.name = "r8q", .io_base = 0x00100000, .io_size = 0x3FF00000,',
+        1,
+    )
+s = s.replace('static const char name[] = "darwin";', 'static const char name[] = "darwin16";')
+s = s.replace('#define BLOCK_DARWIN_FIRST 25374720ULL', '#define BLOCK_DARWIN_FIRST 20575232ULL')
+s = s.replace('#define BLOCK_DARWIN_LAST  30617594ULL', '#define BLOCK_DARWIN_LAST  31218682ULL')
 s = s.replace(
-    '.name = "redwood", .io_base = 0x00400000, .io_size = 0x3FC00000,',
-    '.name = "r8q", .io_base = 0x00100000, .io_size = 0x3FF00000,',
-    1,
-)
-# Accept our dedicated "darwin16" partition (so iOS 27.2 on "darwin" stays untouched)
-assert 'static const char name[] = "darwin";' in s
-s = s.replace('static const char name[] = "darwin";', 'static const char name[] = "darwin16";', 1)
-# Don't reject darwin16 due to redwood's hardcoded unique GUID / LBA
-s = s.replace(
-    'if (bp->first_lba != BLOCK_DARWIN_FIRST || bp->last_lba != BLOCK_DARWIN_LAST)',
-    'if (0 && (bp->first_lba != BLOCK_DARWIN_FIRST || bp->last_lba != BLOCK_DARWIN_LAST))',
-)
-s = s.replace(
-    'if (!guid_eq(&info->gpt.type_guid, &want_type) || !guid_eq(&info->gpt.unique_guid, &want_uniq))',
-    'if (0 && (!guid_eq(&info->gpt.type_guid, &want_type) || !guid_eq(&info->gpt.unique_guid, &want_uniq)))',
+    'else if (memcmp(&info->unique_guid, &uniq, sizeof(uniq)) != 0)',
+    'else if (0 && memcmp(&info->unique_guid, &uniq, sizeof(uniq)) != 0)',
 )
 open(p, "w").write(s)
 
-# 2. hakios.ufs.c: match "darwin16" partition
+# 2. hakios.ufs.c: match "darwin16" partition (LBA 20575232..31218682, 10643451 blocks)
 p = os.path.join(XNU, "bsd/dev/hakios.ufs.c")
 s = open(p).read()
 s = s.replace('ufs_entry("darwin")', 'ufs_entry("darwin16")')
 s = s.replace('strcmp((const char *)ufs_page->part[i].name, "darwin")', 'strcmp((const char *)ufs_page->part[i].name, "darwin16")')
 s = s.replace('strncmp((const char *)ufs_page->part[i].name, "darwin", 7)', 'strncmp((const char *)ufs_page->part[i].name, "darwin16", 9)')
+s = s.replace('#define UFS_DARWIN_FIRST   25374720ULL', '#define UFS_DARWIN_FIRST   20575232ULL')
+s = s.replace('#define UFS_DARWIN_BLOCKS  5242875ULL', '#define UFS_DARWIN_BLOCKS  10643451ULL')
+open(p, "w").write(s)
+
+# 2b. userland/src/var_store.c: persist /private/var into /dev/rufs_darwin16
+p = os.path.join(ROOT, "userland/src/var_store.c")
+s = open(p).read()
+s = s.replace('#define DEVICE          "/dev/rufs_darwin"', '#define DEVICE          "/dev/rufs_darwin16"')
 open(p, "w").write(s)
 
 # 3. hakios.buttons.c: PM8150 power (0x008) and PM8150L volume up (0x4c2)
