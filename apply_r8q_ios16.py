@@ -119,6 +119,7 @@ repls = [
     ("a660_zap.mdt", "a650_zap.mdt"),
     ("a660_zap.b02", "a650_zap.b02"),
     ("if (2 * smmu_pages * smmu_page != smmu.size) {", "if (2 * smmu_pages * smmu_page > smmu.size) {"),
+    ("\t} else if (stream1 == 1) {", "\t} else if (0 && stream1 == 1) { /* A650: stream 0 mask 0x401 already covers stream 1 */"),
     (
         "pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
         "pe_arm_get_soc_base_phys() != 0x00100000UL && pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
