@@ -63,11 +63,21 @@ s = s.replace('#define UFS_DARWIN_FIRST   25374720ULL', '#define UFS_DARWIN_FIRS
 s = s.replace('#define UFS_DARWIN_BLOCKS  5242875ULL', '#define UFS_DARWIN_BLOCKS  10643451ULL')
 open(p, "w").write(s)
 
-# 2b. userland/src/var_store.c: persist /private/var into /dev/rufs_darwin16
+# 2b. userland/src/var_store.c & com.hakios.varstore.plist: persist /private/var into /dev/rufs_darwin16 every 30s
 p = os.path.join(ROOT, "userland/src/var_store.c")
 s = open(p).read()
 s = s.replace('#define DEVICE          "/dev/rufs_darwin"', '#define DEVICE          "/dev/rufs_darwin16"')
 open(p, "w").write(s)
+
+p = os.path.join(ROOT, "userland/com.hakios.varstore.plist")
+s = open(p).read()
+if "<string>30</string>" not in s:
+    s = s.replace(
+        "\t\t<string>/redwood/bin/var_store</string>\n\t\t<string>watch</string>",
+        "\t\t<string>/redwood/bin/var_store</string>\n\t\t<string>watch</string>\n\t\t<string>30</string>",
+        1,
+    )
+    open(p, "w").write(s)
 
 # 3. hakios.buttons.c: PM8150 power (0x008) and PM8150L volume up (0x4c2)
 p = os.path.join(XNU, "bsd/dev/hakios.buttons.c")
@@ -83,7 +93,9 @@ s = s.replace(
     'static struct peripheral pin = { .name = "GPIO3 of the PM8150L", .id = 0x4c2 };',
     1,
 )
-s = s.replace('identify(&pon, 0x01, 0x09, 0x09)', 'identify(&pon, 0x01, 0x04, 0x09)')
+s = s.replace('#define PON_SUBTYPE_HLOS        0x09', '#define PON_SUBTYPE_HLOS        0x04')
+s = s.replace('#define PON_KPDPWR              0x80', '#define PON_KPDPWR              0x01')
+s = s.replace('#define PON_RESIN               0x40', '#define PON_RESIN               0x02')
 open(p, "w").write(s)
 
 # 4. hakios.adreno.c: Adreno 650 (SM8250, chip_id 0x06050002, 1152 KB GMEM, HBB 16, 587 MHz, a650_* fw)
@@ -108,6 +120,142 @@ repls = [
     (
         "pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
         "pe_arm_get_soc_base_phys() != 0x00100000UL && pe_arm_get_soc_base_phys() != HAKIOS_SOC_BASE",
+    ),
+    (
+        '\tif (!clock_source("gmu_clk_src", GPUCC_GMU_RCGR, RCG_GPLL0_DIV(3)) ||       /* 300 MHz / 1.5 */\n'
+        '\t    !clock_source("hub_clk_src", GPUCC_HUB_RCGR, RCG_GPLL0_DIV(4))) {       /* 300 MHz / 2 */',
+        '\tif (!clock_source("gmu_clk_src", GPUCC_GMU_RCGR, RCG_GPLL0_DIV(3))) {       /* 300 MHz / 1.5 (A650 has no hub_clk_src) */',
+    ),
+    (
+        '\tif (!clock_on(&gpucc, "cb", GPUCC_CB_CBCR, false) ||\n'
+        '\t    !clock_on(&gpucc, "cxo", GPUCC_CXO_CBCR, true) ||\n'
+        '\t    !clock_on(&gpucc, "ahb", GPUCC_AHB_CBCR, false) ||\n'
+        '\t    !clock_on(&gpucc, "hub_aon", GPUCC_HUB_AON_CBCR, true) ||\n'
+        '\t    !clock_on(&gpucc, "hub_cx_int", GPUCC_HUB_CX_INT_CBCR, true) ||\n'
+        '\t    !clock_on(&gpucc, "cx_gmu", GPUCC_CX_GMU_CBCR, true) ||\n'
+        '\t    !clock_on(&gpucc, "smmu vote", GPUCC_SMMU_VOTE_CBCR, false)) {',
+        '\tif (!clock_on(&gpucc, "cxo", GPUCC_CXO_CBCR, true) ||\n'
+        '\t    !clock_on(&gpucc, "ahb", GPUCC_AHB_CBCR, false) ||\n'
+        '\t    !clock_on(&gpucc, "cx_gmu", GPUCC_CX_GMU_CBCR, true) ||\n'
+        '\t    !clock_on(&gpucc, "smmu vote", GPUCC_SMMU_VOTE_CBCR, false)) {',
+    ),
+    (
+        '\tannounce("measure the GPU block\'s clocks with the SoC\'s frequency counter (debug registers at gcc 0x162000.., "\n'
+        '\t    "gpucc 0x3d910fc, 0x3d91100, 0x3d91568)");\n'
+        '\thz = measure(GPUCC_DEBUG_CXO);',
+        '\tannounce("measure the GPU block\'s clocks with the SoC\'s frequency counter (debug registers at gcc 0x162000.., "\n'
+        '\t    "gpucc 0x3d910fc, 0x3d91100, 0x3d91568)");\n'
+        '\tsleep_us(100);\n'
+        '\tprintf("adreno: %u: A650 clocks enabled (skipping SC7280 debug mux measurement)\\n", step);\n'
+        '\treturn true;\n'
+        '\thz = measure(GPUCC_DEBUG_CXO);',
+    ),
+    (
+        '\tahb_hz = measure_quietly(GPUCC_DEBUG_AHB);',
+        '\tif ((rd(gpucc.base + GPUCC_AHB_CBCR) & (CBCR_ENABLE | CBCR_OFF)) != CBCR_ENABLE) {\n'
+        '\t\tprintf("adreno: %u: A650 gpu_cc_ahb is off\\n", step);\n'
+        '\t\treturn false;\n'
+        '\t}\n'
+        '\treturn true;\n'
+        '\tahb_hz = measure_quietly(GPUCC_DEBUG_AHB);',
+    ),
+    (
+        '\tput(&smmu, "s2cr", SMMU_S2CR(match), space->context);\n'
+        '\tput(&smmu, "smr", SMMU_SMR(match), SMMU_SMR_VALID | SMMU_STREAM_MASK << 16 | stream);\n'
+        '\tif (get(&smmu, "smr", SMMU_SMR(match)) != (SMMU_SMR_VALID | SMMU_STREAM_MASK << 16 | stream) ||',
+        '\tuint32_t mask = (stream == 0) ? 0x401u : SMMU_STREAM_MASK;\n'
+        '\tput(&smmu, "s2cr", SMMU_S2CR(match), space->context);\n'
+        '\tput(&smmu, "smr", SMMU_SMR(match), SMMU_SMR_VALID | mask << 16 | stream);\n'
+        '\tif (get(&smmu, "smr", SMMU_SMR(match)) != (SMMU_SMR_VALID | mask << 16 | stream) ||',
+    ),
+    (
+        '\tput(&smmu, "cb sctlr", context + SMMU_CB_SCTLR, SMMU_SCTLR_ON | space->control);\n'
+        '\tput(&smmu, "s2cr", SMMU_S2CR(match), space->context);\n'
+        '\tput(&smmu, "smr", SMMU_SMR(match), SMMU_SMR_VALID | SMMU_STREAM_MASK << 16 | stream);\n\n'
+        '\t/* the global ones are the hypervisor\'s to grant: see what it made of them */\n'
+        '\tif (get(&smmu, "smr", SMMU_SMR(match)) != (SMMU_SMR_VALID | SMMU_STREAM_MASK << 16 | stream) ||',
+        '\tput(&smmu, "cb sctlr", context + SMMU_CB_SCTLR, SMMU_SCTLR_ON | space->control);\n'
+        '\tuint32_t mask = (stream == 0) ? 0x401u : SMMU_STREAM_MASK;\n'
+        '\tput(&smmu, "s2cr", SMMU_S2CR(match), space->context);\n'
+        '\tput(&smmu, "smr", SMMU_SMR(match), SMMU_SMR_VALID | mask << 16 | stream);\n\n'
+        '\t/* the global ones are the hypervisor\'s to grant: see what it made of them */\n'
+        '\tif (get(&smmu, "smr", SMMU_SMR(match)) != (SMMU_SMR_VALID | mask << 16 | stream) ||',
+    ),
+    ('#define ZAP_MEMORY              0x8b71a000ull', '#define ZAP_MEMORY              0x9031a000ull'),
+    ('static bool\nstep_zap_load(void)\n{', 'static bool\nstep_zap_load_now(void)\n{'),
+    (
+        '\tprintf("adreno: %u: %s\\n", step, zap_unload() ? "TrustZone has given up what it had (it says so with none, too)" :\n'
+        '\t    "TRUSTZONE DOES NOT GIVE IT UP: the next answers tell whether it keeps one");',
+        '\t/* A650: skip zap_unload before loading */',
+    ),
+    (
+        '\tif (segment == NULL || size == 0 || size > 0x1000) {',
+        '\tif (segment == NULL || size == 0 || size > ZAP_MEMORY_SIZE) {',
+    ),
+    (
+        '\tif (scm("where the image will be", SCM_64 | SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_GPU, ZAP_MEMORY, 0x1000,',
+        '\tif (scm("where the image will be", SCM_64 | SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_GPU, ZAP_MEMORY, ZAP_MEMORY_SIZE,',
+    ),
+    (
+        '\tfor (uint64_t i = 0; i < 0x1000; i++) {',
+        '\tfor (uint64_t i = 0; i < ZAP_MEMORY_SIZE; i++) {',
+    ),
+    (
+        '\tprintf("adreno: %u: TRUSTZONE HAS AUTHENTICATED AND STARTED THE ZAP SHADER\\n", step);\n'
+        '\tzap_is_loaded = true;\n'
+        '\treturn true;\n'
+        '}',
+        '\tprintf("adreno: %u: TRUSTZONE HAS AUTHENTICATED AND STARTED THE ZAP SHADER\\n", step);\n'
+        '\tzap_is_loaded = true;\n'
+        '\treturn true;\n'
+        '}\n\n'
+        'static bool\nstep_zap_load(void)\n{\n'
+        '\tprintf("adreno: %u: A650: deferring zap shader load until after CP_ME_INIT\\n", step);\n'
+        '\treturn true;\n'
+        '}',
+    ),
+    (
+        '\tput(&gpu, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);\n'
+        '\tput(&gpu, "cp_mem_pool_size", CP_MEM_POOL_SIZE, 128);\n'
+        '\tput(&gpu, "pc_dbg_eco_cntl", PC_DBG_ECO_CNTL, 0x00200200);',
+        '\tput(&gpu, "cp_mem_pool_size", CP_MEM_POOL_SIZE, 128);\n'
+        '\tput(&gpu, "pc_dbg_eco_cntl", PC_DBG_ECO_CNTL, 0x00300200);',
+    ),
+    (
+        '\tput(&gpu, "rb_nc_mode_cntl", GPU_WORD(0x8e08), 1u << 11 | 1u << 4 | 1u << 1);\n'
+        '\tput(&gpu, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), 1u << 1);\n'
+        '\tput(&gpu, "sp_nc_mode_cntl", GPU_WORD(0xae02), 2u << 4 | 1u << 1);\n'
+        '\tput(&gpu, "uche_mode_cntl", GPU_WORD(0x0e01), 1u << 21);',
+        '\tput(&gpu, "rb_nc_mode_cntl", GPU_WORD(0x8e08), 1u << 11 | 1u << 4 | 3u << 1);\n'
+        '\tput(&gpu, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), 3u << 1);\n'
+        '\tput(&gpu, "sp_nc_mode_cntl", GPU_WORD(0xae02), 2u << 4 | 3u << 1);\n'
+        '\tput(&gpu, "uche_mode_cntl", GPU_WORD(0x0e01), 3u << 21);',
+    ),
+    (
+        '\tput(&gpu, "cp_chicken_dbg", CP_CHICKEN_DBG, 1);\n'
+        '\tput(&gpu, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 0);',
+        '\t/* A650: skip cp_chicken_dbg and qos reset */',
+    ),
+    (
+        '\tannounce("command the 3D core out of secure mode (it asks the zap shader), then to write a word into a page of ours");\n'
+        '\tring_command(CP_SET_SECURE_MODE, 1);\n'
+        '\tring(0);\n'
+        '\tif (!ring_run("leave secure mode")) {\n'
+        '\t\treturn false;\n'
+        '\t}',
+        '\tif (!zap_is_loaded && !step_zap_load_now()) {\n'
+        '\t\treturn false;\n'
+        '\t}\n'
+        '\tannounce("command the 3D core out of secure mode (it asks the zap shader), then to write a word into a page of ours");\n'
+        '\tif (rd(gpu.base + GPU_WORD(0xf400)) != 0) {\n'
+        '\t\tring_command(CP_SET_SECURE_MODE, 1);\n'
+        '\t\tring(0);\n'
+        '\t\tif (!ring_run("leave secure mode")) {\n'
+        '\t\t\treturn false;\n'
+        '\t\t}\n'
+        '\t} else {\n'
+        '\t\tprintf("adreno: %u: A650 trust_cntl is already 0, skipping CP_SET_SECURE_MODE\\n", step);\n'
+        '\t}',
     ),
 ]
 for old, new in repls:
