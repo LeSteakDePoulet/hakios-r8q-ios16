@@ -13,3 +13,5 @@ No Apple or Qualcomm proprietary files (IPSWs, firmware, DeviceTree binaries) ar
 - **Storage**: UFS `ufshc@1d84000` (dedicated `darwin16` APFS partition + 32.75 GiB native UFS `WRITE(10)` block-backed persistent `/private/var` via `diskfs=1`, leaving iOS 27.2 on `darwin` untouched)
 - **Wi-Fi**: Qualcomm QCA6390 (`ath11k` PCIe)
 - **Battery**: Maxim `MAX77705` fuel gauge (`0x36`) & 2A fast charger (`0x69`) over bit-banged I2C (GPIO 28/29)
+- **Audio**: SM8250 ADSP (`pil_adsp_region@8a700000`, 44 MB) + APR + SMMU + `PRI_TDM_RX_0` (`gpio138` BCLK / `gpio141` FSYNC / `gpio140` DOUT, 4×32-bit 6.144 MHz) + Dual Cirrus Logic `CS35L41` Rev A0 smart amplifiers (`0x40` bottom/right, `0x41` top/left, bit-banged I2C GPIO 60/61, resets GPIO 69/75)
+- **Jailbreak / Package Manager**: Procursus rootless bootstrap + Sileo 2.5.1 (stored in read-only 128 MiB `jb.apfs` tail of `darwin16`, symlinked at `/private/var/jb` across persistent `diskfs`)

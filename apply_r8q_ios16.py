@@ -733,7 +733,7 @@ if "hakios_disk_total_blocks16k" not in s:
     )
     open(p, "w").write(s)
 
-# 10c. userland/src/init.c: allow EEXIST on restored /private/var skeleton & avoid double-init when /sbin/launchd.ios exists
+# 10c. userland/src/init.c: allow EEXIST on restored /private/var skeleton, avoid double-init, and unlink stale /private/var/jb on diskfs
 p = os.path.join(ROOT, "userland/src/init.c")
 s = open(p).read()
 s = s.replace(
@@ -748,6 +748,46 @@ s = s.replace(
     "\t\t}",
     1,
 )
+if 'unlink("/private/var/jb")' not in s:
+    s = s.replace(
+        '\t\tif (strcmp(jb, "/private/preboot/jb") == 0 && stat("/private/preboot/jb-rw", &st) == 0) {\n',
+        '\t\tif (strcmp(jb, "/private/preboot/jb") == 0 && stat("/private/preboot/jb-rw", &st) == 0) {\n\t\t\tunlink("/private/var/jb");\n',
+        1,
+    )
 open(p, "w").write(s)
 
-print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / diskfs 32.75 GiB / iOS 16.5)")
+# 11. SM8250 ADSP + PRI_TDM_RX_0 + Dual Cirrus Logic CS35L41 speaker audio drivers
+for f in ("hakios.adsp.c", "hakios.sound.c", "hakios.speaker.c"):
+    shutil.copyfile(os.path.join(HERE, "drivers", f), os.path.join(XNU, "bsd/dev", f))
+
+# 12. Sileo / Procursus rootless jailbreak: reserve last 128 MiB of darwin16 for jb.apfs and honor base_offset in apfs_vfsops.c
+p = os.path.join(XNU, "bsd/dev/hakios.ufs.c")
+s = open(p).read()
+if "UFS_JB_RESERVE" not in s:
+    s = s.replace(
+        "#define UFS_DARWIN_BLOCKS  10643451ULL",
+        "#define UFS_DARWIN_BLOCKS  10643451ULL\n#define UFS_JB_RESERVE     32768ULL /* last 128 MiB reserved for read-only jb.apfs */",
+        1,
+    )
+    s = s.replace(
+        "(UFS_DARWIN_FIRST + UFS_DARWIN_BLOCKS - 1)",
+        "(UFS_DARWIN_FIRST + UFS_DARWIN_BLOCKS - UFS_JB_RESERVE - 1)",
+    )
+    s = s.replace(
+        "return (UFS_DARWIN_BLOCKS - UFS_WRITE_FIRST) / 4ULL;",
+        "return (UFS_DARWIN_BLOCKS - UFS_JB_RESERVE - UFS_WRITE_FIRST) / 4ULL;",
+        1,
+    )
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "bsd/miscfs/apfs/apfs_vfsops.c")
+s = open(p).read()
+if "dc->dc_base = base_offset;" not in s and "dc->dc_devblock = devblock;" in s:
+    s = s.replace(
+        "\tdc->dc_devblock = devblock;\n",
+        "\tdc->dc_devblock = devblock;\n\tdc->dc_base = base_offset;\n",
+        1,
+    )
+    open(p, "w").write(s)
+
+print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / CS35L41 Audio / Sileo / diskfs / iOS 16.5)")
