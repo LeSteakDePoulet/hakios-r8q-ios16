@@ -7,7 +7,7 @@ No Apple or Qualcomm proprietary files (IPSWs, firmware, DeviceTree binaries) ar
 ## Hardware Target (`r8q` / `SM8250`)
 - **SoC**: Qualcomm Snapdragon 865 (`SM8250` / `kona`)
 - **GPU**: Adreno 650 (`0x06050002`, 1152 KB GMEM, up to 587 MHz) + Mesa `freedreno` OpenGL ES (`EAGL`)
-- **Display**: Samsung `S6E3FC3` 1080×2400 AMOLED (`cont_splash_region@9c000000`)
+- **Display**: Samsung `S6E3FC3` 1080×2400 AMOLED (`cont_splash_region@9c000000`) with SM8250 DPU 6.0 atomic multi-SSPP zero-copy hardware page-flipping (`0x9C000000` ↔ `0x9CA00000`, Write-Combine, 0% tearing)
 - **Touchscreen**: STMicroelectronics `FTS5CU56A` (`stm,fts_touch`, I2C `0x49`, SDA=GPIO12, SCL=GPIO13, INT=GPIO15, LDO=GPIO92)
 - **Buttons**: PM8150 Power (`0x008`), PM8150L Volume Up (`0x4c2`)
 - **Storage**: UFS `ufshc@1d84000` (dedicated `darwin16` APFS partition + 32.75 GiB native UFS `WRITE(10)` block-backed persistent `/private/var` via `diskfs=1`, leaving iOS 27.2 on `darwin` untouched)

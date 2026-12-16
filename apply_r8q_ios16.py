@@ -454,30 +454,142 @@ if "../fw-wifi/amss.bin" not in s:
     )
     open(p, "w").write(s)
 
-# 9. MiniIOMobileFramebuffer.cpp: cached RAM double-buffering to reduce screen tearing
+# 9. MiniIOMobileFramebuffer.cpp & video_console.c:
+#    - SM8250 DPU 6.0 zero-copy atomic multi-SSPP hardware page-flipping (0x9C000000 <-> 0x9CA00000, Write-Combine)
+#    - fb_queue=1 + post-drawLayer() swap release (eliminates 2-IOSurface GPU race)
+#    - fb_threads=5 (5-core parallel scaling) + hard video_console mute on first graphics frame
+p = os.path.join(XNU, "osfmk/console/video_console.c")
+s = open(p).read()
+if "hakios_console_muted" not in s:
+    s = s.replace("static lck_ticket_t vcputc_lock;", "volatile int hakios_console_muted = 0;\nstatic lck_ticket_t vcputc_lock;", 1)
+    s = s.replace("static void\ngc_putchar(char ch)\n{", "static void\ngc_putchar(char ch)\n{\n\tif (hakios_console_muted) return;", 1)
+    s = s.replace("vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,\n    unsigned int scrreg_bottom, int which)\n{",
+                  "vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,\n    unsigned int scrreg_bottom, int which)\n{\n\tif (hakios_console_muted) return;", 1)
+    s = s.replace("vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,\n    unsigned char ch_previous, int attrs_previous)\n{",
+                  "vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,\n    unsigned char ch_previous, int attrs_previous)\n{\n\tif (hakios_console_muted) return;", 1)
+    s = s.replace("vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)\n{",
+                  "vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)\n{\n\tif (hakios_console_muted) return;", 1)
+    open(p, "w").write(s)
+
 p = os.path.join(XNU, "iokit/Kernel/MiniIOMobileFramebuffer.cpp")
 s = open(p).read()
-if "fBackBuffer" not in s:
+if "fDpuFlip" not in s:
+    s = s.replace(
+        "extern struct vc_info vinfo;",
+        "extern struct vc_info vinfo;\nextern volatile int hakios_console_muted;",
+        1,
+    )
+    s = s.replace('static TUNABLE(uint32_t, gThreads, "fb_threads", 3);', 'static TUNABLE(uint32_t, gThreads, "fb_threads", 5);', 1)
+    s = s.replace('static TUNABLE(uint32_t, gQueue, "fb_queue", 2);', 'static TUNABLE(uint32_t, gQueue, "fb_queue", 1);', 1)
     s = s.replace(
         "\tuint8_t *       fBase;                  /* the boot framebuffer: the panel */",
         "\tuint8_t *       fBase;                  /* the boot framebuffer: the panel */\n"
-        "\tuint8_t *       fBackBuffer;            /* cached RAM backbuffer for tear-free double buffering */\n"
-        "\tIOBufferMemoryDescriptor * fBackBufferDesc;",
+        "\tIOMemoryDescriptor * fDpuDesc;\n"
+        "\tIOMemoryMap *   fDpuMap;\n"
+        "\tvolatile uint32_t * fDpuBase;\n"
+        "\tuint32_t        fDpuCtlOff;\n"
+        "\tuint32_t        fDpuPipeOff[4];\n"
+        "\tuint32_t        fDpuPipeDelta[4];\n"
+        "\tuint32_t        fDpuPipeCount;\n"
+        "\tuint32_t        fDpuFlushMask;\n"
+        "\tbool            fDpuFlip;\n"
+        "\tIOMemoryDescriptor * fFlipDesc0;\n"
+        "\tIOMemoryMap *   fFlipMap0;\n"
+        "\tIOMemoryDescriptor * fFlipDesc;\n"
+        "\tIOMemoryMap *   fFlipMap;\n"
+        "\tuint8_t *       fBuf[2];\n"
+        "\tuint32_t        fBufPA[2];\n"
+        "\tunsigned        fBackIdx;\n"
+        "\tvoid            initSM8250DPU(void);",
         1,
     )
     s = s.replace(
         '\tIOLog("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\\n", fWidth, fHeight,',
-        '\t{\n'
-        '\t\tvm_size_t bbSize = (vm_size_t) fPanelHeight * fRowBytes;\n'
-        '\t\tIOBufferMemoryDescriptor * bb = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, bbSize, 64);\n'
-        '\t\tif (bb != NULL) { fBackBufferDesc = bb; fBackBuffer = (uint8_t *) bb->getBytesNoCopy(); bzero(fBackBuffer, bbSize); }\n'
-        '\t}\n'
+        '\tinitSM8250DPU();\n'
         '\tIOLog("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\\n", fWidth, fHeight,',
         1,
     )
-    s = s.replace("\t\tto = (uint32_t *) (fBase + (size_t) y * fRowBytes);", "\t\tto = (uint32_t *) ((fBackBuffer ? fBackBuffer : fBase) + (size_t) y * fRowBytes);", 1)
-    s = s.replace("\t\t\t\t\tbzero(fBase + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);", "\t\t\t\t\tbzero((fBackBuffer ? fBackBuffer : fBase) + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);", 1)
-    s = s.replace("\tdrawn = mach_absolute_time();", "\tif (fBackBuffer != NULL && fGraphics) { memcpy(fBase, fBackBuffer, (size_t) fPanelHeight * fRowBytes); }\n\tdrawn = mach_absolute_time();", 1)
+    s = s.replace(
+        "/* SwapEnd: the swap is handed",
+        "void\nIOMobileFramebuffer::initSM8250DPU(void)\n{\n"
+        "\tfDpuDesc = IOMemoryDescriptor::withPhysicalAddress(0x0AE00000ULL, 0x80000, kIODirectionInOut);\n"
+        "\tif (fDpuDesc == NULL) return;\n"
+        "\tfDpuMap = fDpuDesc->map(kIOMapInhibitCache);\n"
+        "\tif (fDpuMap == NULL) return;\n"
+        "\tvolatile uint32_t * mdss = (volatile uint32_t *) fDpuMap->getVirtualAddress();\n"
+        "\tif ((mdss[0] >> 28) != 6u) return;\n"
+        "\tfDpuBase = mdss + (0x1000u >> 2);\n"
+        "\tstatic const uint32_t sspp_offs[8] = { 0x04000, 0x06000, 0x08000, 0x0A000, 0x24000, 0x26000, 0x28000, 0x2A000 };\n"
+        "\tstatic const uint32_t sspp_bits[8] = { 1u<<0, 1u<<1, 1u<<2, 1u<<18, 1u<<11, 1u<<12, 1u<<24, 1u<<25 };\n"
+        "\tfDpuPipeCount = 0; fDpuFlushMask = 0;\n"
+        "\tfor (unsigned i = 0; i < 8; i++) {\n"
+        "\t\tuint32_t addr = fDpuBase[(sspp_offs[i] + 0x14u) >> 2];\n"
+        "\t\tif (addr >= 0x9C000000u && addr < 0x9CA00000u && fDpuPipeCount < 4) {\n"
+        "\t\t\tfDpuPipeOff[fDpuPipeCount] = sspp_offs[i];\n"
+        "\t\t\tfDpuPipeDelta[fDpuPipeCount] = addr - 0x9C000000u;\n"
+        "\t\t\tfDpuPipeCount++; fDpuFlushMask |= sspp_bits[i];\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tuint32_t ctl_found = 0;\n"
+        "\tfor (unsigned i = 0; i < 6; i++) {\n"
+        "\t\tuint32_t coff = 0x1000u + i * 0x200u;\n"
+        "\t\tif (fDpuBase[(coff + 0x000u) >> 2] != 0 || fDpuBase[(coff + 0x0F4u) >> 2] != 0) { ctl_found = coff; break; }\n"
+        "\t}\n"
+        "\tif (fDpuPipeCount > 0 && fDpuFlushMask != 0 && ctl_found != 0) {\n"
+        "\t\tuint64_t t0 = mach_absolute_time(), tlim;\n"
+        "\t\tnanoseconds_to_absolutetime(25 * NSEC_PER_MSEC, &tlim);\n"
+        "\t\tfDpuBase[(ctl_found + 0x018u) >> 2] = fDpuFlushMask;\n"
+        "\t\tbool cleared = false;\n"
+        "\t\twhile (mach_absolute_time() - t0 < tlim) {\n"
+        "\t\t\tif ((fDpuBase[(ctl_found + 0x018u) >> 2] & fDpuFlushMask) == 0) { cleared = true; break; }\n"
+        "\t\t\tdelay_for_interval(100, NSEC_PER_USEC);\n"
+        "\t\t}\n"
+        "\t\tif (cleared) {\n"
+        "\t\t\tsize_t fbBytes = (size_t) fPanelHeight * fRowBytes;\n"
+        "\t\t\tfFlipDesc0 = IOMemoryDescriptor::withPhysicalAddress(0x9C000000ULL, fbBytes, kIODirectionInOut);\n"
+        "\t\t\tif (fFlipDesc0) fFlipMap0 = fFlipDesc0->map(kIOMapWriteCombineCache);\n"
+        "\t\t\tfFlipDesc = IOMemoryDescriptor::withPhysicalAddress(0x9CA00000ULL, fbBytes, kIODirectionInOut);\n"
+        "\t\t\tif (fFlipDesc) fFlipMap = fFlipDesc->map(kIOMapWriteCombineCache);\n"
+        "\t\t\tif (fFlipMap0 && fFlipMap) {\n"
+        "\t\t\t\tfBuf[0] = (uint8_t *) fFlipMap0->getVirtualAddress();\n"
+        "\t\t\t\tfBuf[1] = (uint8_t *) fFlipMap->getVirtualAddress();\n"
+        "\t\t\t\tfBufPA[0] = 0x9C000000u; fBufPA[1] = 0x9CA00000u;\n"
+        "\t\t\t\tfBackIdx = 1; fDpuCtlOff = ctl_found; fDpuFlip = true;\n"
+        "\t\t\t\tbzero(fBuf[1], fbBytes);\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t}\n"
+        "}\n\n/* SwapEnd: the swap is handed",
+        1,
+    )
+    s = s.replace("\tif (gOnTheBeat) {", "\tif (gOnTheBeat && !fDpuFlip) {", 1)
+    s = s.replace("\t\tto = (uint32_t *) (fBase + (size_t) y * fRowBytes);", "\t\tto = (uint32_t *) ((fDpuFlip ? fBuf[fBackIdx] : fBase) + (size_t) y * fRowBytes);", 1)
+    s = s.replace("\t\t\t\t\tbzero(fBase + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);", "\t\t\t\t\tbzero((fDpuFlip ? fBuf[fBackIdx] : fBase) + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);", 1)
+    s = s.replace(
+        "\t\t\t\tPE_initialize_console(NULL, kPEGraphicsMode);",
+        "\t\t\t\thakios_console_muted = 1;\n\t\t\t\tPE_initialize_console(NULL, kPEGraphicsMode);\n\t\t\t\tPE_initialize_console(NULL, kPEReleaseScreen);\n"
+        "\t\t\t\tif (fDpuFlip) { size_t fbBytes = (size_t) fPanelHeight * fRowBytes; bzero(fBuf[0], fbBytes); bzero(fBuf[1], fbBytes); __asm__ volatile(\"dsb sy\" ::: \"memory\"); }",
+        1,
+    )
+    s = s.replace(
+        "\t/* its turn has come: the swap after it may be handed over */\n"
+        "\tIOLockLock(fSwapLock);\n\tfSwapFirst = (fSwapFirst + 1) % SWAP_QUEUE;\n\tfSwapsWaiting--;\n\tIOLockWakeup(fSwapLock, &fSwapsWaiting, true);\n\tIOLockUnlock(fSwapLock);",
+        "\t/* slot released after drawLayer() finishes reading surfaces[] */",
+        1,
+    )
+    s = s.replace(
+        "\tdrawn = mach_absolute_time();",
+        "\tIOLockLock(fSwapLock);\n\tfSwapFirst = (fSwapFirst + 1) % SWAP_QUEUE;\n\tfSwapsWaiting--;\n\tIOLockWakeup(fSwapLock, &fSwapsWaiting, true);\n\tIOLockUnlock(fSwapLock);\n"
+        "\tif (fDpuFlip && fGraphics) {\n"
+        "\t\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+        "\t\tfor (unsigned k = 0; k < fDpuPipeCount; k++) fDpuBase[(fDpuPipeOff[k] + 0x14u) >> 2] = fBufPA[fBackIdx] + fDpuPipeDelta[k];\n"
+        "\t\tfDpuBase[(fDpuCtlOff + 0x018u) >> 2] = fDpuFlushMask;\n"
+        "\t\tuint64_t t0 = mach_absolute_time(), tlim; nanoseconds_to_absolutetime(20 * NSEC_PER_MSEC, &tlim);\n"
+        "\t\twhile ((fDpuBase[(fDpuCtlOff + 0x018u) >> 2] & fDpuFlushMask) != 0 && mach_absolute_time() - t0 < tlim) delay_for_interval(150, NSEC_PER_USEC);\n"
+        "\t\tfBackIdx ^= 1u;\n"
+        "\t}\n\tdrawn = mach_absolute_time();",
+        1,
+    )
     open(p, "w").write(s)
 
 # 10. Native UFS WRITE(10) + 32.75 GiB block-backed persistent /private/var (diskfs=1) + init.c single-run fix
