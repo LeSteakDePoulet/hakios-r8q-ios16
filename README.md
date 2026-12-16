@@ -10,5 +10,6 @@ No Apple or Qualcomm proprietary files (IPSWs, firmware, DeviceTree binaries) ar
 - **Display**: Samsung `S6E3FC3` 1080×2400 AMOLED (`cont_splash_region@9c000000`)
 - **Touchscreen**: STMicroelectronics `FTS5CU56A` (`stm,fts_touch`, I2C `0x49`, SDA=GPIO12, SCL=GPIO13, INT=GPIO15, LDO=GPIO92)
 - **Buttons**: PM8150 Power (`0x008`), PM8150L Volume Up (`0x4c2`)
-- **Storage**: UFS `ufshc@1d84000` (dedicated `darwin16` APFS partition so iOS 27.2 on `darwin` stays untouched)
+- **Storage**: UFS `ufshc@1d84000` (dedicated `darwin16` APFS partition + 32.75 GiB native UFS `WRITE(10)` block-backed persistent `/private/var` via `diskfs=1`, leaving iOS 27.2 on `darwin` untouched)
 - **Wi-Fi**: Qualcomm QCA6390 (`ath11k` PCIe)
+- **Battery**: Maxim `MAX77705` fuel gauge (`0x36`) & 2A fast charger (`0x69`) over bit-banged I2C (GPIO 28/29)

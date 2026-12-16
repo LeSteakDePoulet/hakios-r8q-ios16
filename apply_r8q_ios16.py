@@ -480,4 +480,162 @@ if "fBackBuffer" not in s:
     s = s.replace("\tdrawn = mach_absolute_time();", "\tif (fBackBuffer != NULL && fGraphics) { memcpy(fBase, fBackBuffer, (size_t) fPanelHeight * fRowBytes); }\n\tdrawn = mach_absolute_time();", 1)
     open(p, "w").write(s)
 
-print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / iOS 16.5)")
+# 10. Native UFS WRITE(10) + 32.75 GiB block-backed persistent /private/var (diskfs=1) + init.c single-run fix
+shutil.copy2(os.path.join(HERE, "drivers/ramfs_disk.h"), os.path.join(XNU, "bsd/miscfs/ramfs/ramfs_disk.h"))
+
+# 10a. hakios.ufshc.h & hakios.ufshc.c: hardware-whitelisted WRITE(10) strictly within darwin16 free LBA range
+p = os.path.join(XNU, "bsd/dev/hakios.ufshc.h")
+s = open(p).read()
+if "ufshc_set_write_range" not in s:
+    s = s.replace(
+        "int ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len);",
+        "int ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len);\n"
+        "void ufshc_set_write_range(uint8_t lun, uint32_t first_lba, uint32_t last_lba);\n"
+        "int ufshc_write(uint8_t lun, uint64_t offset, const uint8_t *src, uint64_t len);",
+        1,
+    )
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "bsd/dev/hakios.ufshc.c")
+s = open(p).read()
+if "ufshc_set_write_range" not in s:
+    s = s.replace(
+        "static const char *\nhc_refusal(",
+        "static bool hc_write_enabled;\n"
+        "static uint8_t hc_write_lun;\n"
+        "static uint32_t hc_write_first_lba, hc_write_last_lba;\n\n"
+        "void\n"
+        "ufshc_set_write_range(uint8_t lun, uint32_t first_lba, uint32_t last_lba)\n"
+        "{\n"
+        "\tif (first_lba <= last_lba && lun < 8) {\n"
+        "\t\thc_write_lun = lun;\n"
+        "\t\thc_write_first_lba = first_lba;\n"
+        "\t\thc_write_last_lba = last_lba;\n"
+        "\t\thc_write_enabled = true;\n"
+        "\t\thc_say(\"ufs: native: WRITE(10) enabled strictly on LUN %u LBA %u..%u (%llu MB)\\n\",\n"
+        "\t\t    lun, first_lba, last_lba, ((uint64_t)(last_lba - first_lba + 1) * BLOCK) >> 20);\n"
+        "\t}\n"
+        "}\n\n"
+        "static const char *\nhc_refusal(",
+        1,
+    )
+    s = s.replace(
+        "\tif (dd == UTRD_DD_OUT || (upiu[1] & UPIU_FLAG_WRITE)) {",
+        "\tif ((dd == UTRD_DD_OUT || (upiu[1] & UPIU_FLAG_WRITE)) && !(hc_write_enabled && cdb[0] == 0x2a)) {",
+        1,
+    )
+    s = s.replace(
+        "\tswitch (cdb[0]) {\n\tcase 0x28:",
+        "\tswitch (cdb[0]) {\n"
+        "\tcase 0x2a: {    /* WRITE(10), strictly inside hc_write_{first,last}_lba */\n"
+        "\t\tuint64_t lba = (uint64_t)cdb[2] << 24 | (uint64_t)cdb[3] << 16 | (uint64_t)cdb[4] << 8 | cdb[5];\n"
+        "\t\tuint64_t blocks = (uint64_t)cdb[7] << 8 | cdb[8];\n"
+        "\t\tif (!hc_write_enabled || lun != hc_write_lun) return \"write outside allowed LUN\";\n"
+        "\t\tif (dd != UTRD_DD_OUT || (upiu[1] & UPIU_FLAG_WRITE) == 0 || (upiu[1] & UPIU_FLAG_READ) != 0) return \"bad write flags\";\n"
+        "\t\tif (blocks == 0 || expected != blocks * BLOCK) return \"write length mismatch\";\n"
+        "\t\tif (lba < hc_write_first_lba || lba + blocks > (uint64_t)hc_write_last_lba + 1) return \"write LBA out of bounds\";\n"
+        "\t\treturn NULL;\n"
+        "\t}\n\tcase 0x28:",
+        1,
+    )
+    s += (
+        "\nstatic void\n"
+        "hc_make_write(struct hc_cmd *c, uint8_t lun, uint8_t tag, uint32_t lba, uint32_t blocks)\n"
+        "{\n"
+        "\tuint32_t bytes = blocks * BLOCK;\n"
+        "\tmemset(c, 0, sizeof(*c));\n"
+        "\tc->dw0 = UTRD_CT_UFS | UTRD_DD_OUT;\n"
+        "\tc->upiu[0] = UPIU_COMMAND; c->upiu[1] = UPIU_FLAG_WRITE; c->upiu[2] = lun; c->upiu[3] = tag;\n"
+        "\tc->upiu[12] = (uint8_t)(bytes >> 24); c->upiu[13] = (uint8_t)(bytes >> 16);\n"
+        "\tc->upiu[14] = (uint8_t)(bytes >> 8); c->upiu[15] = (uint8_t)bytes;\n"
+        "\tc->upiu[16] = 0x2a;\n"
+        "\tc->upiu[18] = (uint8_t)(lba >> 24); c->upiu[19] = (uint8_t)(lba >> 16);\n"
+        "\tc->upiu[20] = (uint8_t)(lba >> 8); c->upiu[21] = (uint8_t)lba;\n"
+        "\tc->upiu[23] = (uint8_t)(blocks >> 8); c->upiu[24] = (uint8_t)blocks;\n"
+        "}\n\n"
+        "int\n"
+        "ufshc_write(uint8_t lun, uint64_t offset, const uint8_t *src, uint64_t len)\n"
+        "{\n"
+        "\tuint32_t per = hc_slot_buffer / BLOCK;\n"
+        "\tint error = 0;\n"
+        "\tif (!hc_usable || !hc_in || hc_dead || hc_closed || !hc_write_enabled) return ENXIO;\n"
+        "\tif (offset % BLOCK != 0 || len % BLOCK != 0) return EINVAL;\n"
+        "\twhile (len > 0 && error == 0) {\n"
+        "\t\tuint64_t first = offset / BLOCK, blocks = len / BLOCK;\n"
+        "\t\tstruct hc_slot *s = hc_take(true);\n"
+        "\t\tstruct hc_cmd c; char what[48]; int e;\n"
+        "\t\tif (s == NULL) return ENXIO;\n"
+        "\t\tif (blocks > per) blocks = per;\n"
+        "\t\tif (first + blocks > 0xffffffffULL) { hc_give(s); return EINVAL; }\n"
+        "\t\tmemcpy(s->data, src, (size_t)blocks * BLOCK);\n"
+        "\t\tFlushPoC_DcacheRegion((vm_offset_t)s->data, (size_t)blocks * BLOCK);\n"
+        "\t\thc_make_write(&c, lun, (uint8_t)s->number, (uint32_t)first, (uint32_t)blocks);\n"
+        "\t\te = hc_place(s, &c, (uint32_t)blocks * BLOCK);\n"
+        "\t\tif (e == 0) e = hc_ring(s);\n"
+        "\t\tif (e != 0) { hc_give(s); return e; }\n"
+        "\t\tsnprintf(what, sizeof(what), \"WRITE LUN %u, blocks %llu..%llu\", lun, first, first + blocks - 1);\n"
+        "\t\te = hc_complete(s, what, false);\n"
+        "\t\tif (e != ETIMEDOUT) hc_give(s);\n"
+        "\t\tif (e != 0) return e;\n"
+        "\t\toffset += blocks * BLOCK; src += blocks * BLOCK; len -= blocks * BLOCK;\n"
+        "\t}\n"
+        "\treturn error;\n"
+        "}\n"
+    )
+    open(p, "w").write(s)
+
+# 10b. hakios.ufs.c: enable WRITE(10) range after ufs_native_on = true and expose 16 KiB block I/O for diskfs
+p = os.path.join(XNU, "bsd/dev/hakios.ufs.c")
+s = open(p).read()
+if "hakios_disk_total_blocks16k" not in s:
+    s = s.replace(
+        "\t\t\tufs_native_on = true;\n\t\t\tcompare = 0;",
+        "\t\t\tufs_native_on = true;\n"
+        "\t\t\tif (ufs_write_part >= 0 && ufs_lun[ufs_write_part] != 0xff) {\n"
+        "\t\t\t\tufshc_set_write_range(ufs_lun[ufs_write_part], (uint32_t)(UFS_DARWIN_FIRST + UFS_WRITE_FIRST), (uint32_t)(UFS_DARWIN_FIRST + UFS_DARWIN_BLOCKS - 1));\n"
+        "\t\t\t}\n"
+        "\t\t\tcompare = 0;",
+        1,
+    )
+    s += (
+        "\nuint64_t hakios_disk_total_blocks16k(void);\n"
+        "int hakios_disk_read(uint64_t block16k, void *buf, uint32_t count16k);\n"
+        "int hakios_disk_write(uint64_t block16k, const void *buf, uint32_t count16k);\n\n"
+        "uint64_t hakios_disk_total_blocks16k(void) {\n"
+        "\tif (!ufs_ready || ufs_write_part < 0 || !ufs_native_on || ufs_lun[ufs_write_part] == 0xff) return 0;\n"
+        "\tif (UFS_DARWIN_BLOCKS <= UFS_WRITE_FIRST) return 0;\n"
+        "\treturn (UFS_DARWIN_BLOCKS - UFS_WRITE_FIRST) / 4ULL;\n"
+        "}\n"
+        "int hakios_disk_read(uint64_t block16k, void *buf, uint32_t count16k) {\n"
+        "\tuint64_t total = hakios_disk_total_blocks16k();\n"
+        "\tif (total == 0 || count16k == 0 || block16k + count16k > total) return EIO;\n"
+        "\tuint64_t lba = UFS_DARWIN_FIRST + UFS_WRITE_FIRST + block16k * 4ULL;\n"
+        "\treturn ufshc_read(ufs_lun[ufs_write_part], lba * 4096ULL, (uint8_t *)buf, (uint64_t)count16k * 16384ULL);\n"
+        "}\n"
+        "int hakios_disk_write(uint64_t block16k, const void *buf, uint32_t count16k) {\n"
+        "\tuint64_t total = hakios_disk_total_blocks16k();\n"
+        "\tif (total == 0 || count16k == 0 || block16k + count16k > total) return EIO;\n"
+        "\tuint64_t lba = UFS_DARWIN_FIRST + UFS_WRITE_FIRST + block16k * 4ULL;\n"
+        "\treturn ufshc_write(ufs_lun[ufs_write_part], lba * 4096ULL, (const uint8_t *)buf, (uint64_t)count16k * 16384ULL);\n"
+        "}\n"
+    )
+    open(p, "w").write(s)
+
+# 10c. userland/src/init.c: allow EEXIST on restored /private/var skeleton & avoid double-init when /sbin/launchd.ios exists
+p = os.path.join(ROOT, "userland/src/init.c")
+s = open(p).read()
+s = s.replace(
+    "\t\tif (flash_root_mode && strcmp(argv[1], \"/sbin/launchd.ios\") == 0) {\n"
+    "\t\t\targv[1] = \"/sbin/launchd\";      /* the root is iOS's own volume: its launchd is that */\n"
+    "\t\t}",
+    "\t\tif (flash_root_mode && strcmp(argv[1], \"/sbin/launchd.ios\") == 0) {\n"
+    "\t\t\tstruct stat lst;\n"
+    "\t\t\tif (stat(\"/sbin/launchd.ios\", &lst) != 0) {\n"
+    "\t\t\t\targv[1] = \"/sbin/launchd\";      /* the root is iOS's own volume: its launchd is that */\n"
+    "\t\t\t}\n"
+    "\t\t}",
+    1,
+)
+open(p, "w").write(s)
+
+print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / diskfs 32.75 GiB / iOS 16.5)")
