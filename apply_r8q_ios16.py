@@ -836,4 +836,20 @@ if "psci_smp_system_off" not in s:
 
 shutil.copyfile(os.path.join(HERE, "drivers/MiniIOMobileFramebuffer.cpp"), os.path.join(XNU, "iokit/Kernel/MiniIOMobileFramebuffer.cpp"))
 
+# 14. AMFI developer_mode_status=1 sysctl for TrollStore
+p = os.path.join(XNU, "bsd/kern/kern_minimac.c")
+s = open(p).read()
+if "developer_mode_status" not in s:
+    s = s.replace(
+        "#include <security/mac_policy.h>",
+        "#include <security/mac_policy.h>\n#include <sys/sysctl.h>\n\n"
+        "SYSCTL_DECL(_security_mac);\n"
+        "SYSCTL_NODE(_security_mac, OID_AUTO, amfi, CTLFLAG_RW | CTLFLAG_LOCKED, 0, \"AMFI stand-in\");\n"
+        "static int amfi_developer_mode_status = 1;\n"
+        "SYSCTL_INT(_security_mac_amfi, OID_AUTO, developer_mode_status, CTLFLAG_RD | CTLFLAG_LOCKED,\n"
+        "    &amfi_developer_mode_status, 0, \"Developer Mode status\");",
+        1,
+    )
+    open(p, "w").write(s)
+
 print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / CS35L41 Audio / DSI0 Backlight / Sileo / diskfs / iOS 16.5)")

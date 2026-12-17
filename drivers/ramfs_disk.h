@@ -352,8 +352,8 @@ diskfs_checkpoint(struct ramfs_mount *rm)
 	rm->rm_meta_dirty = false;
 	lck_mtx_unlock(&rm->rm_lock);
 
-	/* Allocate staging buffers directly from kernel_map (no kalloc zone size cap) */
-	size_t ncap = 4u << 20, dcap = 1u << 20;
+	/* Allocate staging buffers directly from kernel_map (fits inside existing 32 MiB UFS slot) */
+	size_t ncap = 24u << 20, dcap = 6u << 20;
 	vm_offset_t nva = 0, dva = 0;
 	uint8_t *hpage = (uint8_t *)kalloc_data(PAGE_SIZE, Z_WAITOK | Z_ZERO);
 	if (kmem_alloc(kernel_map, &nva, ncap, KMA_KOBJECT | KMA_DATA, VM_KERN_MEMORY_FILE) != KERN_SUCCESS ||
