@@ -790,4 +790,50 @@ if "dc->dc_base = base_offset;" not in s and "dc->dc_devblock = devblock;" in s:
     )
     open(p, "w").write(s)
 
-print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / CS35L41 Audio / Sileo / diskfs / iOS 16.5)")
+# 13. MAX77705 charger watchdog pet (WDTCLR), clean Slide-to-Power-Off (PSCI_SYSTEM_OFF), and DSI0 Backlight
+p = os.path.join(XNU, "bsd/dev/hakios.battery.c")
+s = open(p).read()
+if "WDTCLR" not in s and "chgin_present && ((chg_ok & 0x80u) == 0)" in s:
+    s = s.replace(
+        "\t\t\t} else if (chgin_present && ((chg_ok & 0x80u) == 0) && chgin_lim > 0x13u) {",
+        "\t\t\t} else if (chgin_present) {\n"
+        "\t\t\t\tuint8_t cnfg6 = 0;\n"
+        "\t\t\t\tif (max77705_read8(&bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_06, &cnfg6)) {\n"
+        "\t\t\t\t\t(void)max77705_write8(&bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_06, (uint8_t)((cnfg6 & ~0x03u) | 0x01u)); /* WDTCLR */\n"
+        "\t\t\t\t}\n"
+        "\t\t\t\tif (((chg_ok & 0x80u) == 0) && chgin_lim > 0x13u) {\n"
+        "\t\t\t\t\tchgin_lim = (chgin_lim >= 0x17u) ? (uint8_t)(chgin_lim - 4u) : 0x13u;\n"
+        "\t\t\t\t\t(void)max77705_write8(&bus, MAX77705_CHG_ADDR, MAX77705_REG_CHG_CNFG_09, (uint8_t)(0x80u | chgin_lim));\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t\tif (0) {",
+        1,
+    )
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "osfmk/arm64/psci_smp.c")
+s = open(p).read()
+if "psci_smp_system_off" not in s:
+    s += "\nvoid psci_smp_system_off(void);\nvoid psci_smp_system_off(void) { (void)psci_call(0x84000008ULL, 0, 0, 0); }\n"
+    open(p, "w").write(s)
+
+p = os.path.join(XNU, "bsd/kern/kern_shutdown.c")
+s = open(p).read()
+if "psci_smp_system_off" not in s:
+    s = s.replace(
+        "\twhile (vm_swapfile_create_thread_running || vm_swapfile_gc_thread_running) {",
+        "\twhile (0 && (vm_swapfile_create_thread_running || vm_swapfile_gc_thread_running)) {",
+        1,
+    )
+    s = s.replace("\t\t\tvfs_unmountall(FALSE);", "\t\t\t/* r8q: skip hanging system unmount */", 1)
+    s = s.replace("\tif_down_all();", "\t/* r8q: skip hanging if_down_all() */", 1)
+    s = s.replace(
+        "\tif (howto & RB_HALT) {\n\t\thostboot_option = HOST_REBOOT_HALT;\n\t}",
+        "\tif (howto & RB_HALT) {\n\t\textern void psci_smp_system_off(void);\n\t\tpsci_smp_system_off();\n\t\thostboot_option = HOST_REBOOT_HALT;\n\t}",
+        1,
+    )
+    open(p, "w").write(s)
+
+shutil.copyfile(os.path.join(HERE, "drivers/MiniIOMobileFramebuffer.cpp"), os.path.join(XNU, "iokit/Kernel/MiniIOMobileFramebuffer.cpp"))
+
+print("apply_r8q_ios16.py: patched legacy-hackios cleanly for r8q (SM8250 / Adreno 650 / MAX77705 / QCA6390 / CS35L41 Audio / DSI0 Backlight / Sileo / diskfs / iOS 16.5)")
