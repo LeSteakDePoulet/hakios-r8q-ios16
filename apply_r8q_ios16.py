@@ -756,8 +756,8 @@ if 'unlink("/private/var/jb")' not in s:
     )
 open(p, "w").write(s)
 
-# 11. SM8250 ADSP + PRI_TDM_RX_0 + Dual Cirrus Logic CS35L41 speaker audio drivers
-for f in ("hakios.adsp.c", "hakios.sound.c", "hakios.speaker.c"):
+# 11. SM8250 ADSP + PRI_TDM_RX_0 + Dual Cirrus Logic CS35L41 speaker audio + MAX77705/GCC_GP2 haptic drivers
+for f in ("hakios.adsp.c", "hakios.sound.c", "hakios.speaker.c", "hakios.haptic.c"):
     shutil.copyfile(os.path.join(HERE, "drivers", f), os.path.join(XNU, "bsd/dev", f))
 
 # 12. Sileo / Procursus rootless jailbreak: reserve last 128 MiB of darwin16 for jb.apfs and honor base_offset in apfs_vfsops.c

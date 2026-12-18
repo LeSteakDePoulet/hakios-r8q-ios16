@@ -201,6 +201,13 @@ r8q_supply(const char *name, uint32_t mv, bool on, bool optional)
 	return ldo ? r8q_rpmh_send(name, a3, d3, 3) : r8q_rpmh_send(name, a2, d2, 2);
 }
 
+bool qca6390_r8q_supply(const char *name, uint32_t mv, bool on);
+bool
+qca6390_r8q_supply(const char *name, uint32_t mv, bool on)
+{
+	return r8q_supply(name, mv, on, false);
+}
+
 static bool
 r8q_bcm_vote(const char *name, uint32_t x, uint32_t y)
 {
